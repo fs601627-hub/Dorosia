@@ -1,5 +1,7 @@
 require("dotenv").config();
 
+const crypto = require("crypto");
+
 const {
   Client,
   GatewayIntentBits,
@@ -10,7 +12,10 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  EmbedBuilder
+  EmbedBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle
 } = require("discord.js");
 
 const db = require("./db");
@@ -20,567 +25,1003 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds]
 });
 
-const quizzes = new Map();
-const activeCodes = new Map();
+const STAFF = PermissionFlagsBits.ManageGuild;
 
-const staffPermission = PermissionFlagsBits.ManageGuild;
+const DASHBOARD_URL = (process.env.DASHBOARD_URL || "")
+  .replace(/\/$/, "");
+
+const runningQuizzes = new Map();
+
+
+// ==========================================
+// SLASH COMMANDS
+// ==========================================
 
 const commands = [
   new SlashCommandBuilder()
-    .setName("quiz-create")
-    .setDescription("Create a Dorosia quiz")
-    .addStringOption(o =>
-      o.setName("title").setDescription("Quiz title").setRequired(true))
-    .addStringOption(o =>
-      o.setName("code").setDescription("Unique quiz code").setRequired(true))
-    .addIntegerOption(o =>
-      o.setName("points").setDescription("Points per correct answer")
-        .setMinValue(1).setMaxValue(1000).setRequired(true))
-    .addIntegerOption(o =>
-      o.setName("timer").setDescription("Seconds per question")
-        .setMinValue(5).setMaxValue(300).setRequired(true))
-    .setDefaultMemberPermissions(staffPermission),
+    .setName("dorosia")
+    .setDescription("About Dorosia and its Dashboard"),
 
   new SlashCommandBuilder()
-    .setName("quiz-add")
-    .setDescription("Add a question using JSON options")
-    .addStringOption(o =>
-      o.setName("question").setDescription("Question text").setRequired(true))
-    .addStringOption(o =>
-      o.setName("options").setDescription('Example: ["Red","Blue","Green"]')
-        .setRequired(true))
-    .addStringOption(o =>
-      o.setName("answer").setDescription("Correct option letter: A, B, C...")
-        .setRequired(true))
-    .addIntegerOption(o =>
-      o.setName("points").setDescription("Points for this question")
-        .setMinValue(1).setMaxValue(1000))
-    .addIntegerOption(o =>
-      o.setName("timer").setDescription("Timer in seconds")
-        .setMinValue(5).setMaxValue(300))
-    .addStringOption(o =>
-      o.setName("media").setDescription("Optional media URL"))
-    .setDefaultMemberPermissions(staffPermission),
+    .setName("quiz")
+    .setDescription("Manage Dorosia quizzes")
+    .setDefaultMemberPermissions(STAFF)
 
-  new SlashCommandBuilder()
-    .setName("quiz-start")
-    .setDescription("Start the quiz")
-    .setDefaultMemberPermissions(staffPermission),
+    .addSubcommand(sub =>
+      sub
+        .setName("create")
+        .setDescription("Create a new quiz")
+    )
 
-  new SlashCommandBuilder()
-    .setName("quiz-pause")
-    .setDescription("Pause the quiz")
-    .setDefaultMemberPermissions(staffPermission),
+    .addSubcommand(sub =>
+      sub
+        .setName("start")
+        .setDescription("Start a quiz")
+        .addStringOption(option =>
+          option
+            .setName("code")
+            .setDescription("Quiz Code")
+            .setRequired(true)
+        )
+    )
 
-  new SlashCommandBuilder()
-    .setName("quiz-resume")
-    .setDescription("Resume the quiz")
-    .setDefaultMemberPermissions(staffPermission),
+    .addSubcommand(sub =>
+      sub
+        .setName("pause")
+        .setDescription("Pause a quiz")
+        .addStringOption(option =>
+          option
+            .setName("code")
+            .setDescription("Quiz Code")
+            .setRequired(true)
+        )
+    )
 
-  new SlashCommandBuilder()
-    .setName("quiz-skip")
-    .setDescription("Skip the current question")
-    .setDefaultMemberPermissions(staffPermission),
+    .addSubcommand(sub =>
+      sub
+        .setName("resume")
+        .setDescription("Resume a quiz")
+        .addStringOption(option =>
+          option
+            .setName("code")
+            .setDescription("Quiz Code")
+            .setRequired(true)
+        )
+    )
 
-  new SlashCommandBuilder()
-    .setName("quiz-end")
-    .setDescription("End the quiz")
-    .setDefaultMemberPermissions(staffPermission),
+    .addSubcommand(sub =>
+      sub
+        .setName("end")
+        .setDescription("End a quiz")
+        .addStringOption(option =>
+          option
+            .setName("code")
+            .setDescription("Quiz Code")
+            .setRequired(true)
+        )
+    )
 
-  new SlashCommandBuilder()
-    .setName("quiz-leaderboard")
-    .setDescription("Show the current leaderboard")
-];
+    .addSubcommand(sub =>
+      sub
+        .setName("preview")
+        .setDescription("Preview a quiz")
+        .addStringOption(option =>
+          option
+            .setName("code")
+            .setDescription("Quiz Code")
+            .setRequired(true)
+        )
+    )
+].map(command => command.toJSON());
+
+
+// ==========================================
+// BOT READY
+// ==========================================
 
 client.once("ready", async () => {
   console.log(`${client.user.tag} is online!`);
 
   try {
-    await db.query("SELECT NOW()");
-    console.log("Neon database connected!");
-  } catch (error) {
-    console.error("Database connection failed:", error.message);
-  }
+    await db.initializeDatabase();
 
-  try {
+    // Reset quizzes interrupted by a restart.
+    await db.query(`
+      UPDATE quizzes
+      SET status = 'draft'
+      WHERE status IN ('active', 'paused')
+    `);
+
     const rest = new REST({ version: "10" })
       .setToken(process.env.DISCORD_TOKEN);
 
     await rest.put(
       Routes.applicationCommands(process.env.CLIENT_ID),
-      { body: commands.map(command => command.toJSON()) }
+      { body: commands }
     );
 
     console.log("Dorosia commands registered!");
+    console.log("Dorosia database connected!");
+
   } catch (error) {
-    console.error("Command registration failed:", error);
+    console.error("Startup error:", error);
   }
 });
+
+
+// ==========================================
+// INTERACTION HANDLER
+// ==========================================
 
 client.on("interactionCreate", async interaction => {
   try {
     if (interaction.isChatInputCommand()) {
       await handleCommand(interaction);
-    } else if (interaction.isButton()) {
-      await handleAnswer(interaction);
+      return;
     }
+
+    if (interaction.isButton()) {
+      await handleAnswer(interaction);
+      return;
+    }
+
+    if (interaction.isModalSubmit()) {
+      await handleTextAnswer(interaction);
+      return;
+    }
+
   } catch (error) {
     console.error("Interaction error:", error);
 
-    const reply = {
+    const message = {
       content: "Something went wrong. Please try again.",
       ephemeral: true
     };
 
     if (interaction.replied || interaction.deferred) {
-      await interaction.followUp(reply).catch(() => {});
+      await interaction.followUp(message).catch(() => {});
     } else {
-      await interaction.reply(reply).catch(() => {});
+      await interaction.reply(message).catch(() => {});
     }
   }
 });
 
+
+// ==========================================
+// COMMAND HANDLER
+// ==========================================
+
 async function handleCommand(interaction) {
-  const guildId = interaction.guildId;
-  if (!guildId) return;
 
   const command = interaction.commandName;
 
-  const staffCommands = [
-    "quiz-create", "quiz-add", "quiz-start",
-    "quiz-pause", "quiz-resume", "quiz-skip", "quiz-end"
-  ];
+  // DOROSIA INFO
 
-  if (
-    staffCommands.includes(command) &&
-    !interaction.memberPermissions?.has(staffPermission)
-  ) {
+  if (command === "dorosia") {
+
+    const embed = new EmbedBuilder()
+      .setColor(0xA879E8)
+      .setTitle("Dorosia ݁ ˖Ი𐑼⋆")
+      .setDescription(
+        "A dreamy space for creating and hosting quizzes.\n\n" +
+        "Manage your quizzes through the Dorosia Dashboard."
+      );
+
+    if (DASHBOARD_URL) {
+      embed.addFields({
+        name: "Dashboard",
+        value: `[Open Dorosia Dashboard](${DASHBOARD_URL}/dashboard)`
+      });
+    } else {
+      embed.addFields({
+        name: "Dashboard",
+        value: "Dashboard link will be available after setup."
+      });
+    }
+
+    return interaction.reply({
+      embeds: [embed],
+      ephemeral: true
+    });
+  }
+
+  if (command !== "quiz") return;
+
+  // Permission check
+
+  if (!interaction.memberPermissions?.has(STAFF)) {
     return interaction.reply({
       content: "You need Manage Server permission.",
       ephemeral: true
     });
   }
 
-  let quiz = quizzes.get(guildId);
+  const action = interaction.options.getSubcommand();
+  const guildId = interaction.guildId;
 
-  if (command === "quiz-create") {
-    const code = interaction.options.getString("code")
-      .trim().toUpperCase();
 
-    if (activeCodes.has(code)) {
-      return interaction.reply({
-        content: "This Quiz Code is already active.",
-        ephemeral: true
-      });
-    }
+  // ========================================
+  // CREATE QUIZ
+  // ========================================
 
-    if (quiz?.active) {
-      return interaction.reply({
-        content: "End the current quiz before creating another.",
-        ephemeral: true
-      });
-    }
+  if (action === "create") {
 
-    quiz = {
-      title: interaction.options.getString("title"),
-      code,
-      defaultPoints: interaction.options.getInteger("points"),
-      defaultTimer: interaction.options.getInteger("timer"),
-      questions: [],
-      current: -1,
-      scores: new Map(),
-      joined: new Set(),
-      answered: new Set(),
-      active: false,
-      paused: false,
-      timeout: null,
-      nextTimeout: null,
-      message: null,
-      channel: null,
-      remaining: 0,
-      startedAt: 0
-    };
+    const code = await generateQuizCode();
 
-    quizzes.set(guildId, quiz);
-
-    return interaction.reply(
-      `✦ **${quiz.title}** created!\nQuiz Code: \`${code}\``
+    const result = await db.query(
+      `INSERT INTO quizzes
+       (guild_id, quiz_code, title, status)
+       VALUES ($1, $2, $3, 'draft')
+       RETURNING id, quiz_code`,
+      [guildId, code, "Untitled Quiz"]
     );
-  }
 
-  if (!quiz && command !== "quiz-leaderboard") {
+    const quiz = result.rows[0];
+
+    const editorUrl = DASHBOARD_URL
+      ? `${DASHBOARD_URL}/dashboard/quiz/${quiz.id}`
+      : null;
+
+    const embed = new EmbedBuilder()
+      .setColor(0xA879E8)
+      .setTitle("✦ Your Quiz Has Been Created! ✦")
+      .setDescription(
+        `**Quiz Code:** \`${quiz.quiz_code}\`\n` +
+        "**Status:** Draft\n\n" +
+        "Continue setting up your quiz in Dorosia Dashboard."
+      );
+
+    if (editorUrl) {
+      embed.addFields({
+        name: "Quiz Editor",
+        value: `[Open this quiz in Dashboard](${editorUrl})`
+      });
+    }
+
     return interaction.reply({
-      content: "Create a quiz first using /quiz-create.",
+      embeds: [embed],
       ephemeral: true
     });
   }
 
-  if (command === "quiz-add") {
-    if (quiz.active) {
-      return interaction.reply({
-        content: "Questions cannot be added while the quiz is running.",
-        ephemeral: true
-      });
-    }
 
-    let options;
+  // ========================================
+  // FIND QUIZ
+  // ========================================
 
-    try {
-      options = JSON.parse(interaction.options.getString("options"));
-    } catch {
-      return interaction.reply({
-        content: 'Options must be valid JSON, e.g. ["Red","Blue","Green"].',
-        ephemeral: true
-      });
-    }
+  const code = interaction.options
+    .getString("code")
+    .trim()
+    .toUpperCase();
 
-    if (
-      !Array.isArray(options) ||
-      options.length < 2 ||
-      options.length > 10 ||
-      options.some(value => typeof value !== "string" || !value.trim())
-    ) {
-      return interaction.reply({
-        content: "Add between 2 and 10 non-empty text options.",
-        ephemeral: true
-      });
-    }
+  const result = await db.query(
+    `SELECT *
+     FROM quizzes
+     WHERE guild_id = $1 AND quiz_code = $2`,
+    [guildId, code]
+  );
 
-    const answer = interaction.options.getString("answer").trim().toUpperCase();
-    const letters = options.map((_, index) => String.fromCharCode(65 + index));
+  const quiz = result.rows[0];
 
-    if (!letters.includes(answer)) {
-      return interaction.reply({
-        content: `Correct answer must be one of: ${letters.join(", ")}`,
-        ephemeral: true
-      });
-    }
-
-    quiz.questions.push({
-      question: interaction.options.getString("question"),
-      options,
-      answer,
-      points: interaction.options.getInteger("points") || quiz.defaultPoints,
-      timer: interaction.options.getInteger("timer") || quiz.defaultTimer,
-      media: interaction.options.getString("media")
+  if (!quiz) {
+    return interaction.reply({
+      content: "Quiz Code not found in this server.",
+      ephemeral: true
     });
-
-    return interaction.reply(
-      `✦ Question ${quiz.questions.length} added successfully!`
-    );
   }
 
-  if (command === "quiz-start") {
-    if (!quiz.questions.length) {
+
+  // ========================================
+  // PREVIEW
+  // ========================================
+
+  if (action === "preview") {
+
+    const questions = await db.query(
+      `SELECT question_order, question, options, points, timer
+       FROM quiz_questions
+       WHERE quiz_id = $1
+       ORDER BY question_order`,
+      [quiz.id]
+    );
+
+    const description = questions.rows.length
+      ? questions.rows.map((question, index) => {
+
+          return (
+            `**${index + 1}. ${question.question}**\n` +
+            question.options.map((option, optionIndex) =>
+              `${String.fromCharCode(65 + optionIndex)}. ${option}`
+            ).join("\n") +
+            `\nPoints: ${question.points} • Timer: ${question.timer}s`
+          );
+
+        }).join("\n\n")
+      : "No questions have been added yet.";
+
+    const embed = new EmbedBuilder()
+      .setColor(0xA879E8)
+      .setTitle(`✦ ${quiz.title} • Preview ✦`)
+      .setDescription(description.slice(0, 4000))
+      .setFooter({
+        text: `Dorosia • ${quiz.quiz_code}`
+      });
+
+    return interaction.reply({
+      embeds: [embed],
+      ephemeral: true
+    });
+  }
+
+
+  // ========================================
+  // START QUIZ
+  // ========================================
+
+  if (action === "start") {
+
+    if (runningQuizzes.has(quiz.id)) {
       return interaction.reply({
-        content: "Add questions before starting.",
+        content: "This quiz is already running.",
         ephemeral: true
       });
     }
 
-    if (activeCodes.has(quiz.code)) {
+    const questions = await db.query(
+      `SELECT *
+       FROM quiz_questions
+       WHERE quiz_id = $1
+       ORDER BY question_order`,
+      [quiz.id]
+    );
+
+    if (!questions.rows.length) {
       return interaction.reply({
-        content: "This Quiz Code is already active.",
+        content: "Add questions in Dashboard before starting.",
         ephemeral: true
       });
     }
 
-    quiz.active = true;
-    quiz.paused = false;
-    quiz.current = 0;
-    quiz.scores.clear();
-    quiz.joined.clear();
-    quiz.answered.clear();
-    quiz.channel = interaction.channel;
+    // Reset previous scores and answers.
 
-    activeCodes.set(quiz.code, guildId);
+    await db.query(
+      "DELETE FROM quiz_answers WHERE quiz_id = $1",
+      [quiz.id]
+    );
 
-    await interaction.reply("✦ Dorosia quiz is starting!");
-    await showQuestion(quiz);
+    await db.query(
+      "DELETE FROM quiz_scores WHERE quiz_id = $1",
+      [quiz.id]
+    );
+
+    await db.query(
+      `UPDATE quizzes
+       SET status = 'active',
+           channel_id = $1,
+           started_at = NOW(),
+           ended_at = NULL
+       WHERE id = $2`,
+      [interaction.channelId, quiz.id]
+    );
+
+    const runtime = {
+      id: quiz.id,
+      guildId: guildId,
+      title: quiz.title,
+      code: quiz.quiz_code,
+      answerMode: quiz.answer_mode || "Button Mode",
+
+      questions: questions.rows,
+
+      current: 0,
+
+      channel: interaction.channel,
+      message: null,
+
+      timeout: null,
+      nextTimeout: null,
+
+      paused: false,
+      accepting: false,
+
+      remaining: 0,
+      endAt: 0
+    };
+
+    runningQuizzes.set(quiz.id, runtime);
+
+    await interaction.reply({
+      content: "✦ Dorosia quiz is starting!"
+    });
+
+    await showQuestion(runtime);
+
     return;
   }
 
-  if (command === "quiz-pause") {
-    if (!quiz.active || quiz.paused) {
-      return interaction.reply({
-        content: "There is no running quiz to pause.",
-        ephemeral: true
-      });
-    }
 
-    quiz.remaining = Math.max(
-      0,
-      Math.ceil((quiz.startedAt - Date.now()) / 1000)
-    );
+  // ========================================
+  // PAUSE / RESUME / END
+  // ========================================
 
-    clearTimeout(quiz.timeout);
-    quiz.paused = true;
+  const runtime = runningQuizzes.get(quiz.id);
 
-    await interaction.reply("Quiz paused.");
-    return showQuestion(quiz, true);
-  }
-
-  if (command === "quiz-resume") {
-    if (!quiz.active || !quiz.paused) {
-      return interaction.reply({
-        content: "The quiz is not paused.",
-        ephemeral: true
-      });
-    }
-
-    quiz.paused = false;
-
-    await interaction.reply("Quiz resumed!");
-    return showQuestion(quiz, false, quiz.remaining);
-  }
-
-  if (command === "quiz-skip") {
-    if (!quiz.active) {
-      return interaction.reply({
-        content: "No active quiz.",
-        ephemeral: true
-      });
-    }
-
-    clearTimeout(quiz.timeout);
-    await interaction.reply("Question skipped.");
-    return revealAnswer(quiz);
-  }
-
-  if (command === "quiz-end") {
-    if (!quiz.active) {
-      return interaction.reply({
-        content: "No active quiz.",
-        ephemeral: true
-      });
-    }
-
-    clearTimeout(quiz.timeout);
-    clearTimeout(quiz.nextTimeout);
-    quiz.active = false;
-    quiz.paused = false;
-    activeCodes.delete(quiz.code);
-
-    await interaction.reply("Quiz ended!");
-    return showFinalLeaderboard(quiz);
-  }
-
-  if (command === "quiz-leaderboard") {
-    if (!quiz) {
-      return interaction.reply({
-        content: "No quiz found in this server.",
-        ephemeral: true
-      });
-    }
-
+  if (!runtime) {
     return interaction.reply({
-      content: getLeaderboard(quiz),
+      content: "This quiz is not currently running.",
       ephemeral: true
     });
+  }
+
+
+  // PAUSE
+
+  if (action === "pause") {
+
+    if (runtime.paused) {
+      return interaction.reply({
+        content: "This quiz is already paused.",
+        ephemeral: true
+      });
+    }
+
+    runtime.remaining = Math.max(
+      0,
+      Math.ceil((runtime.endAt - Date.now()) / 1000)
+    );
+
+    clearTimeout(runtime.timeout);
+    runtime.accepting = false;
+    runtime.paused = true;
+
+    await db.query(
+      "UPDATE quizzes SET status = 'paused' WHERE id = $1",
+      [quiz.id]
+    );
+
+    await interaction.reply("⏸️ Quiz paused!");
+
+    return showQuestion(runtime, true);
+  }
+
+
+  // RESUME
+
+  if (action === "resume") {
+
+    if (!runtime.paused) {
+      return interaction.reply({
+        content: "This quiz is not paused.",
+        ephemeral: true
+      });
+    }
+
+    runtime.paused = false;
+
+    await db.query(
+      "UPDATE quizzes SET status = 'active' WHERE id = $1",
+      [quiz.id]
+    );
+
+    await interaction.reply("✦ Quiz resumed!");
+
+    return showQuestion(runtime, false, runtime.remaining);
+  }
+
+
+  // END
+
+  if (action === "end") {
+
+    clearTimeout(runtime.timeout);
+    clearTimeout(runtime.nextTimeout);
+
+    runtime.accepting = false;
+
+    runningQuizzes.delete(quiz.id);
+
+    await db.query(
+      `UPDATE quizzes
+       SET status = 'ended',
+           ended_at = NOW()
+       WHERE id = $1`,
+      [quiz.id]
+    );
+
+    await interaction.reply("✦ Quiz ended!");
+
+    return showFinalLeaderboard(runtime);
   }
 }
 
+
+// ==========================================
+// UNIQUE QUIZ CODE
+// ==========================================
+
+async function generateQuizCode() {
+
+  for (let i = 0; i < 10; i++) {
+
+    const code = crypto.randomBytes(4)
+      .toString("hex")
+      .toUpperCase();
+
+    const exists = await db.query(
+      "SELECT id FROM quizzes WHERE quiz_code = $1",
+      [code]
+    );
+
+    if (!exists.rows.length) {
+      return code;
+    }
+  }
+
+  throw new Error("Could not generate a unique Quiz Code.");
+}
+
+
+// ==========================================
+// SHOW QUESTION
+// ==========================================
+
+async function showQuestion(runtime, paused = false, duration) {
+
+  const question = runtime.questions[runtime.current];
+
+  const letters = question.options.map((_, index) =>
+    String.fromCharCode(65 + index)
+  );
+
+  const time = duration ?? question.timer ?? 20;
+
+  runtime.accepting = !paused;
+
+  const embed = new EmbedBuilder()
+    .setColor(0xA879E8)
+    .setTitle(`✦ ${runtime.title} ✦`)
+    .setDescription(
+      `**Question ${runtime.current + 1} / ${runtime.questions.length}**\n\n` +
+      `${question.question}\n\n` +
+      (
+        runtime.answerMode === "Text Mode"
+          ? "Submit your answer using the button below."
+          : question.options.map((option, index) =>
+              `**${letters[index]}.** ${option}`
+            ).join("\n")
+      ) +
+      `\n\n${paused ? "⏸️ QUIZ PAUSED" : `⏳ ${time} seconds`}`
+    )
+    .setFooter({
+      text: "Dorosia ݁ ˖Ი𐑼⋆ • Quiz Studio"
+    });
+
+  if (question.media_url) {
+    embed.setImage(question.media_url);
+  }
+
+  const rows = [];
+
+  if (runtime.answerMode === "Text Mode") {
+
+    const row = new ActionRowBuilder()
+      .addComponents(
+        new ButtonBuilder()
+          .setCustomId(
+            `dorosia-text-open:${runtime.id}:${runtime.current}`
+          )
+          .setLabel("Submit Answer")
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(paused)
+      );
+
+    rows.push(row);
+
+  } else {
+
+    for (let i = 0; i < letters.length; i += 5) {
+
+      const row = new ActionRowBuilder();
+
+      for (
+        let j = i;
+        j < Math.min(i + 5, letters.length);
+        j++
+      ) {
+
+        row.addComponents(
+          new ButtonBuilder()
+            .setCustomId(
+              `dorosia-answer:${runtime.id}:${runtime.current}:${j}`
+            )
+            .setLabel(letters[j])
+            .setStyle(ButtonStyle.Primary)
+            .setDisabled(paused)
+        );
+      }
+
+      rows.push(row);
+    }
+  }
+
+  const payload = {
+    embeds: [embed],
+    components: rows
+  };
+
+  if (runtime.message) {
+    await runtime.message.edit(payload);
+  } else {
+    runtime.message = await runtime.channel.send(payload);
+  }
+
+  clearTimeout(runtime.timeout);
+
+  if (!paused) {
+
+    runtime.endAt = Date.now() + time * 1000;
+
+    runtime.timeout = setTimeout(() => {
+      revealAnswer(runtime).catch(console.error);
+    }, time * 1000);
+  }
+}
+
+
+// ==========================================
+// BUTTON ANSWER HANDLER
+// ==========================================
+
 async function handleAnswer(interaction) {
+
   const parts = interaction.customId.split(":");
 
-  if (parts[0] !== "dorosia") return;
+  if (parts[0] === "dorosia-text-open") {
 
-  const guildId = parts[1];
+    const quizId = Number(parts[1]);
+    const questionIndex = Number(parts[2]);
+
+    const runtime = runningQuizzes.get(quizId);
+
+    if (
+      !runtime ||
+      !runtime.accepting ||
+      runtime.paused ||
+      runtime.current !== questionIndex ||
+      runtime.guildId !== interaction.guildId
+    ) {
+      return interaction.reply({
+        content: "This question is no longer accepting answers.",
+        ephemeral: true
+      });
+    }
+
+    const modal = new ModalBuilder()
+      .setCustomId(
+        `dorosia-text-submit:${quizId}:${questionIndex}`
+      )
+      .setTitle("Submit Your Answer");
+
+    const answerInput = new TextInputBuilder()
+      .setCustomId("answer")
+      .setLabel("Your answer")
+      .setPlaceholder("Type your answer here...")
+      .setStyle(TextInputStyle.Short)
+      .setRequired(true)
+      .setMaxLength(200);
+
+    modal.addComponents(
+      new ActionRowBuilder().addComponents(answerInput)
+    );
+
+    return interaction.showModal(modal);
+  }
+
+  if (parts[0] !== "dorosia-answer") return;
+
+  const quizId = Number(parts[1]);
   const questionIndex = Number(parts[2]);
-  const answer = parts[3];
+  const optionIndex = Number(parts[3]);
 
-  const quiz = quizzes.get(guildId);
+  const runtime = runningQuizzes.get(quizId);
 
-  if (!quiz || !quiz.active || quiz.paused) {
+  if (
+    !runtime ||
+    !runtime.accepting ||
+    runtime.paused ||
+    runtime.current !== questionIndex ||
+    runtime.guildId !== interaction.guildId
+  ) {
     return interaction.reply({
-      content: "This quiz is not accepting answers right now.",
+      content: "This question is no longer accepting answers.",
       ephemeral: true
     });
   }
 
-  if (quiz.current !== questionIndex) {
+  const question = runtime.questions[questionIndex];
+
+  if (runtime.answerMode === "Text Mode") {
     return interaction.reply({
-      content: "This question has ended.",
+      content: "Please use the Submit Answer button.",
       ephemeral: true
     });
   }
+
+  const answerText = question.options[optionIndex];
+
+  if (answerText === undefined) {
+    return interaction.reply({
+      content: "Invalid answer.",
+      ephemeral: true
+    });
+  }
+
+  return saveAnswer(
+    interaction,
+    runtime,
+    questionIndex,
+    answerText
+  );
+}
+
+
+// ==========================================
+// TEXT ANSWER HANDLER
+// ==========================================
+
+async function handleTextAnswer(interaction) {
+
+  const parts = interaction.customId.split(":");
+
+  if (parts[0] !== "dorosia-text-submit") return;
+
+  const quizId = Number(parts[1]);
+  const questionIndex = Number(parts[2]);
+
+  const runtime = runningQuizzes.get(quizId);
+
+  if (
+    !runtime ||
+    !runtime.accepting ||
+    runtime.paused ||
+    runtime.current !== questionIndex ||
+    runtime.guildId !== interaction.guildId
+  ) {
+    return interaction.reply({
+      content: "This question is no longer accepting answers.",
+      ephemeral: true
+    });
+  }
+
+  const answerText = interaction.fields
+    .getTextInputValue("answer")
+    .trim();
+
+  if (!answerText) {
+    return interaction.reply({
+      content: "Please enter an answer.",
+      ephemeral: true
+    });
+  }
+
+  return saveAnswer(
+    interaction,
+    runtime,
+    questionIndex,
+    answerText
+  );
+}
+
+
+// ==========================================
+// SAVE ANSWER
+// ==========================================
+
+async function saveAnswer(
+  interaction,
+  runtime,
+  questionIndex,
+  answerText
+) {
+
+  if (
+    !runtime.accepting ||
+    runtime.paused ||
+    runtime.current !== questionIndex
+  ) {
+    return interaction.reply({
+      content: "This question is no longer accepting answers.",
+      ephemeral: true
+    });
+  }
+
+  const question = runtime.questions[questionIndex];
+
+  const normalize = value =>
+    String(value).trim().toLowerCase();
+
+  const correct =
+    normalize(answerText) === normalize(question.correct_answer);
 
   const userId = interaction.user.id;
-  const answerKey = `${questionIndex}:${userId}`;
 
-  if (quiz.answered.has(answerKey)) {
+  const inserted = await db.query(
+    `INSERT INTO quiz_answers
+     (quiz_id, question_id, user_id, answer, is_correct, points_earned)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (question_id, user_id) DO NOTHING
+     RETURNING id`,
+    [
+      runtime.id,
+      question.id,
+      userId,
+      answerText,
+      correct,
+      correct ? question.points : 0
+    ]
+  );
+
+  if (!inserted.rows.length) {
     return interaction.reply({
       content: "You have already answered this question.",
       ephemeral: true
     });
   }
 
-  quiz.answered.add(answerKey);
-  quiz.joined.add(userId);
-
-  const question = quiz.questions[questionIndex];
-
-  if (answer === question.answer) {
-    quiz.scores.set(
+  await db.query(
+    `INSERT INTO quiz_scores
+     (quiz_id, user_id, username, score)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (quiz_id, user_id)
+     DO UPDATE SET
+       score = quiz_scores.score + EXCLUDED.score,
+       username = EXCLUDED.username`,
+    [
+      runtime.id,
       userId,
-      (quiz.scores.get(userId) || 0) + question.points
-    );
-
-    return interaction.reply({
-      content: `✦ Correct answer! +${question.points} points.`,
-      ephemeral: true
-    });
-  }
+      interaction.user.username,
+      correct ? question.points : 0
+    ]
+  );
 
   return interaction.reply({
-    content: "Not quite! Better luck on the next question.",
+    content: correct
+      ? `✦ Correct! +${question.points} points.`
+      : "Not quite! Better luck next question.",
     ephemeral: true
   });
 }
 
-async function showQuestion(quiz, paused = false, duration) {
-  const question = quiz.questions[quiz.current];
-  const letters = question.options.map((_, index) =>
-    String.fromCharCode(65 + index)
+
+// ==========================================
+// ANSWER REVEAL
+// ==========================================
+
+async function revealAnswer(runtime) {
+
+  if (!runningQuizzes.has(runtime.id)) return;
+
+  runtime.accepting = false;
+
+  clearTimeout(runtime.timeout);
+
+  const question = runtime.questions[runtime.current];
+
+  const answerIndex = question.options.findIndex(
+    option =>
+      String(option).trim().toLowerCase() ===
+      String(question.correct_answer).trim().toLowerCase()
   );
 
-  const time = duration ?? question.timer;
+  const answerLetter = answerIndex >= 0
+    ? String.fromCharCode(65 + answerIndex)
+    : "";
 
-  const description = [
-    `**Question ${quiz.current + 1} / ${quiz.questions.length}**`,
-    "",
-    question.question,
-    "",
-    ...question.options.map((option, index) =>
-      `**${letters[index]}.** ${option}`
-    ),
-    "",
-    paused ? "⏸️ **QUIZ PAUSED**" : `⏳ ${time} seconds`
-  ].join("\n");
+  const answerText = question.correct_answer;
 
-  const embed = new EmbedBuilder()
-    .setColor(0xA879E8)
-    .setTitle(`✦ ${quiz.title} ✦`)
-    .setDescription(description)
-    .setFooter({ text: "Dorosia • Quiz Studio" });
+  const scores = await db.query(
+    `SELECT user_id, score
+     FROM quiz_scores
+     WHERE quiz_id = $1
+     ORDER BY score DESC
+     LIMIT 5`,
+    [runtime.id]
+  );
 
-  if (question.media) {
-    embed.setImage(question.media);
-  }
-
-  const rows = [];
-
-  for (let i = 0; i < letters.length; i += 5) {
-    const row = new ActionRowBuilder();
-
-    for (const letter of letters.slice(i, i + 5)) {
-      row.addComponents(
-        new ButtonBuilder()
-          .setCustomId(
-            `dorosia:${quiz.channel.guildId}:${quiz.current}:${letter}`
-          )
-          .setLabel(letter)
-          .setStyle(ButtonStyle.Primary)
-          .setDisabled(paused)
-      );
-    }
-
-    rows.push(row);
-  }
-
-  if (quiz.message) {
-    await quiz.message.edit({ embeds: [embed], components: rows });
-  } else {
-    quiz.message = await quiz.channel.send({
-      embeds: [embed],
-      components: rows
-    });
-  }
-
-  clearTimeout(quiz.timeout);
-
-  if (!paused) {
-    quiz.answered.clear();
-    quiz.startedAt = Date.now() + time * 1000;
-
-    quiz.timeout = setTimeout(() => {
-      revealAnswer(quiz).catch(console.error);
-    }, time * 1000);
-  }
-}
-
-async function revealAnswer(quiz) {
-  if (!quiz.active) return;
-
-  clearTimeout(quiz.timeout);
-
-  const question = quiz.questions[quiz.current];
+  const leaderboard = scores.rows.length
+    ? scores.rows.map((row, index) =>
+        `**${index + 1}.** <@${row.user_id}> — ${row.score} points`
+      ).join("\n")
+    : "No scores yet.";
 
   const embed = new EmbedBuilder()
     .setColor(0x63C58B)
     .setTitle("✦ Answer Revealed ✦")
     .setDescription(
       `**${question.question}**\n\n` +
-      `Correct answer: **${question.answer}. ` +
-      `${question.options[question.answer.charCodeAt(0) - 65]}**\n\n` +
-      "**Live Top 5**\n" +
-      getLeaderboard(quiz)
+      `Correct answer: **${answerLetter ? answerLetter + ". " : ""}${answerText}**\n\n` +
+      `**Live Top 5**\n${leaderboard}`
     )
-    .setFooter({ text: "Dorosia • Answer Reveal" });
+    .setFooter({
+      text: "Dorosia ݁ ˖Ი𐑼⋆"
+    });
 
-  await quiz.message.edit({
+  await runtime.message.edit({
     embeds: [embed],
     components: []
   });
 
-  quiz.nextTimeout = setTimeout(async () => {
-    if (!quiz.active) return;
+  runtime.nextTimeout = setTimeout(async () => {
 
-    if (quiz.current + 1 >= quiz.questions.length) {
-      quiz.active = false;
-      activeCodes.delete(quiz.code);
-      return showFinalLeaderboard(quiz);
+    if (!runningQuizzes.has(runtime.id)) return;
+
+    if (runtime.current + 1 >= runtime.questions.length) {
+
+      runningQuizzes.delete(runtime.id);
+
+      await db.query(
+        `UPDATE quizzes
+         SET status = 'ended',
+             ended_at = NOW()
+         WHERE id = $1`,
+        [runtime.id]
+      );
+
+      return showFinalLeaderboard(runtime);
     }
 
-    quiz.current++;
-    await showQuestion(quiz);
+    runtime.current++;
+
+    await showQuestion(runtime);
+
   }, 3000);
 }
 
-function getLeaderboard(quiz) {
-  const sorted = [...quiz.scores.entries()]
-    .sort((a, b) => b[1] - a[1]);
 
-  if (!sorted.length) return "No scores yet.";
+// ==========================================
+// FINAL LEADERBOARD
+// ==========================================
 
-  return sorted.slice(0, 5).map(([id, score], index) =>
-    `**${index + 1}.** <@${id}> — ${score} points`
-  ).join("\n");
-}
+async function showFinalLeaderboard(runtime) {
 
-async function showFinalLeaderboard(quiz) {
-  const sorted = [...quiz.scores.entries()]
-    .sort((a, b) => b[1] - a[1]);
+  const scores = await db.query(
+    `SELECT user_id, username, score
+     FROM quiz_scores
+     WHERE quiz_id = $1
+     ORDER BY score DESC, username ASC`,
+    [runtime.id]
+  );
 
-  const result = sorted.length
-    ? sorted.map(([id, score], index) =>
-        `**${index + 1}.** <@${id}> — ${score} points`
+  const result = scores.rows.length
+    ? scores.rows.map((row, index) =>
+        `**${index + 1}.** <@${row.user_id}> — ${row.score} points`
       ).join("\n")
     : "No scores recorded.";
 
   const embed = new EmbedBuilder()
     .setColor(0xA879E8)
-    .setTitle(`✦ ${quiz.title} • Final Leaderboard ✦`)
+    .setTitle(`✦ ${runtime.title} • Final Leaderboard ✦`)
     .setDescription(result)
-    .setFooter({ text: "Thank you for playing with Dorosia!" });
+    .setFooter({
+      text: "Thank you for playing with Dorosia!"
+    });
 
-  if (quiz.message) {
-    await quiz.message.edit({
+  if (runtime.message) {
+    await runtime.message.edit({
       embeds: [embed],
       components: []
     });
+  } else {
+    await runtime.channel.send({
+      embeds: [embed]
+    });
   }
 }
+
+
+// ==========================================
+// DASHBOARD SERVER
+// ==========================================
 
 const PORT = process.env.PORT || 3000;
 
@@ -588,5 +1029,24 @@ dashboard.listen(PORT, "0.0.0.0", () => {
   console.log(`Dorosia Dashboard running on port ${PORT}`);
 });
 
-client.login(process.env.DISCORD_TOKEN);
 
+// ==========================================
+// LOGIN
+// ==========================================
+
+if (!process.env.DISCORD_TOKEN) {
+  console.error("DISCORD_TOKEN is missing!");
+  process.exit(1);
+}
+
+if (!process.env.CLIENT_ID) {
+  console.error("CLIENT_ID is missing!");
+  process.exit(1);
+}
+
+if (!process.env.DATABASE_URL) {
+  console.error("DATABASE_URL is missing!");
+  process.exit(1);
+}
+
+client.login(process.env.DISCORD_TOKEN);
