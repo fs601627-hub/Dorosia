@@ -308,3 +308,10 @@ function getLeaderboard(quiz) {
 }
 
 client.login(process.env.DISCORD_TOKEN);
+const dashboard = require("./dashboard");
+
+const PORT = process.env.PORT || 3000;
+
+dashboard.listen(PORT, "0.0.0.0", () => {
+  console.log(`Dorosia Dashboard running on port ${PORT}`);
+});
