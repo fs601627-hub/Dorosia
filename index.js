@@ -315,3 +315,17 @@ const PORT = process.env.PORT || 3000;
 dashboard.listen(PORT, "0.0.0.0", () => {
   console.log(`Dorosia Dashboard running on port ${PORT}`);
 });
+const { Pool } = require("pg");
+
+const db = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: {
+    rejectUnauthorized: false
+  }
+});
+
+db.on("error", (err) => {
+  console.error("Database error:", err.message);
+});
+
+module.exports = db;
