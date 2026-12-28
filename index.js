@@ -13,6 +13,9 @@ const {
   EmbedBuilder
 } = require("discord.js");
 
+const db = require("./db");
+const dashboard = require("./dashboard");
+
 const client = new Client({
   intents: [GatewayIntentBits.Guilds]
 });
@@ -26,18 +29,30 @@ const commands = [
     .setName("quiz-create")
     .setDescription("Create a new quiz")
     .addStringOption(o =>
-      o.setName("title").setDescription("Quiz title").setRequired(true)
+      o.setName("title")
+        .setDescription("Quiz title")
+        .setRequired(true)
     )
     .setDefaultMemberPermissions(staffPermission),
 
   new SlashCommandBuilder()
     .setName("quiz-add")
     .setDescription("Add a question")
-    .addStringOption(o => o.setName("question").setDescription("Question").setRequired(true))
-    .addStringOption(o => o.setName("option_a").setDescription("Option A").setRequired(true))
-    .addStringOption(o => o.setName("option_b").setDescription("Option B").setRequired(true))
-    .addStringOption(o => o.setName("option_c").setDescription("Option C").setRequired(true))
-    .addStringOption(o => o.setName("option_d").setDescription("Option D").setRequired(true))
+    .addStringOption(o =>
+      o.setName("question").setDescription("Question").setRequired(true)
+    )
+    .addStringOption(o =>
+      o.setName("option_a").setDescription("Option A").setRequired(true)
+    )
+    .addStringOption(o =>
+      o.setName("option_b").setDescription("Option B").setRequired(true)
+    )
+    .addStringOption(o =>
+      o.setName("option_c").setDescription("Option C").setRequired(true)
+    )
+    .addStringOption(o =>
+      o.setName("option_d").setDescription("Option D").setRequired(true)
+    )
     .addStringOption(o =>
       o.setName("answer")
         .setDescription("Correct answer")
@@ -50,7 +65,9 @@ const commands = [
         )
     )
     .addStringOption(o =>
-      o.setName("media").setDescription("Optional image/audio/video URL").setRequired(false)
+      o.setName("media")
+        .setDescription("Optional media URL")
+        .setRequired(false)
     )
     .setDefaultMemberPermissions(staffPermission),
 
@@ -78,7 +95,15 @@ client.once("ready", async () => {
   console.log(`${client.user.tag} is online!`);
 
   try {
-    const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
+    await db.query("SELECT NOW()");
+    console.log("Neon database connected!");
+  } catch (error) {
+    console.error("Database connection failed:", error.message);
+  }
+
+  try {
+    const rest = new REST({ version: "10" })
+      .setToken(process.env.DISCORD_TOKEN);
 
     await rest.put(
       Routes.applicationCommands(process.env.CLIENT_ID),
@@ -99,8 +124,10 @@ client.on("interactionCreate", async interaction => {
     const name = interaction.commandName;
     let quiz = quizzes.get(guildId);
 
-    if (name !== "quiz-leaderboard" &&
-        !interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild)) {
+    if (
+      name !== "quiz-leaderboard" &&
+      !interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild)
+    ) {
       return interaction.reply({
         content: "You need Manage Server permission to use this command.",
         ephemeral: true
@@ -188,16 +215,10 @@ client.on("interactionCreate", async interaction => {
     }
 
     if (name === "quiz-end") {
-      if (!quiz) {
-        return interaction.reply({ content: "No quiz found.", ephemeral: true });
-      }
-
       quiz.active = false;
 
-      const leaderboard = getLeaderboard(quiz);
-
       return interaction.reply({
-        content: `**${quiz.title} — Quiz ended!**\n\n${leaderboard}`
+        content: `**${quiz.title} — Quiz ended!**\n\n${getLeaderboard(quiz)}`
       });
     }
 
@@ -245,7 +266,10 @@ client.on("interactionCreate", async interaction => {
     quiz.answered.add(answerKey);
 
     if (answer === quiz.questions[questionIndex].answer) {
-      quiz.scores.set(userId, (quiz.scores.get(userId) || 0) + 1);
+      quiz.scores.set(
+        userId,
+        (quiz.scores.get(userId) || 0) + 1
+      );
 
       return interaction.reply({
         content: "Correct answer! +1 point",
@@ -267,7 +291,8 @@ async function sendQuestion(interaction, guildId) {
   const embed = new EmbedBuilder()
     .setTitle(quiz.title)
     .setDescription(
-      `**Question ${quiz.current + 1}/${quiz.questions.length}**\n\n${q.question}\n\n` +
+      `**Question ${quiz.current + 1}/${quiz.questions.length}**\n\n` +
+      `${q.question}\n\n` +
       `**A.** ${q.options.A}\n` +
       `**B.** ${q.options.B}\n` +
       `**C.** ${q.options.C}\n` +
@@ -277,10 +302,14 @@ async function sendQuestion(interaction, guildId) {
 
   if (q.media) {
     const isImage = /\.(png|jpg|jpeg|gif|webp)(\?.*)?$/i.test(q.media);
+
     if (isImage) {
       embed.setImage(q.media);
     } else {
-      embed.addFields({ name: "Media", value: q.media });
+      embed.addFields({
+        name: "Media",
+        value: q.media
+      });
     }
   }
 
@@ -293,7 +322,10 @@ async function sendQuestion(interaction, guildId) {
     )
   );
 
-  return interaction.reply({ embeds: [embed], components: [row] });
+  return interaction.reply({
+    embeds: [embed],
+    components: [row]
+  });
 }
 
 function getLeaderboard(quiz) {
@@ -307,39 +339,10 @@ function getLeaderboard(quiz) {
   ).join("\n");
 }
 
-client.login(process.env.DISCORD_TOKEN);
-const dashboard = require("./dashboard");
-
 const PORT = process.env.PORT || 3000;
 
 dashboard.listen(PORT, "0.0.0.0", () => {
   console.log(`Dorosia Dashboard running on port ${PORT}`);
 });
-const { Pool } = require("pg");
 
-const db = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: {
-    rejectUnauthorized: false
-  }
-});
-
-db.on("error", (err) => {
-  console.error("Database error:", err.message);
-});
-
-module.exports = db;
-const { Pool } = require("pg");
-
-const db = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: {
-    rejectUnauthorized: false
-  }
-});
-
-db.on("error", (err) => {
-  console.error("Database error:", err.message);
-});
-
-module.exports = db;
+client.login(process.env.DISCORD_TOKEN);
