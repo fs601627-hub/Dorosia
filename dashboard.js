@@ -1,4 +1,3 @@
-
 const express = require("express");
 const session = require("express-session");
 const crypto = require("crypto");
@@ -553,11 +552,13 @@ app.get("/dashboard/home", requireLogin, requireSelectedGuildPage, async (req, r
           <div class="grid">
             <div>
               <label>Default Points</label>
-              <input name="defaultPoints" type="number" min="1" max="1000" value="10">
+              <input name="defaultPoints" type="number"
+                min="1" max="1000" value="100">
             </div>
             <div>
               <label>Default Timer (seconds)</label>
-              <input name="defaultTimer" type="number" min="5" max="300" value="20">
+              <input name="defaultTimer" type="number"
+                min="5" max="300" value="20">
             </div>
           </div>
 
@@ -692,7 +693,7 @@ app.post("/api/quizzes", apiAuth, requireSelectedGuild, async (req, res) => {
     const answerMode = String(req.body.answerMode || "Button Mode").trim();
     const instructions = String(req.body.instructions || "").trim();
 
-    const defaultPoints = Number(req.body.defaultPoints || 10);
+    const defaultPoints = Number(req.body.defaultPoints || 100);
     const defaultTimer = Number(req.body.defaultTimer || 20);
 
     if (!title || title.length > 100) {
@@ -803,7 +804,7 @@ app.put("/api/quizzes/:id", apiAuth, requireSelectedGuild, async (req, res) => {
     const answerMode = String(req.body.answerMode || "Button Mode").trim();
     const instructions = String(req.body.instructions || "").trim();
 
-    const defaultPoints = Number(req.body.defaultPoints || 10);
+    const defaultPoints = Number(req.body.defaultPoints || 100);
     const defaultTimer = Number(req.body.defaultTimer || 20);
 
     if (!title || title.length > 100) {
@@ -1133,142 +1134,142 @@ app.get("/dashboard/quiz/:id", requireLogin, requireSelectedGuildPage, async (re
       form.elements.category.value = quiz.category || "Text Quiz";
       form.elements.answerMode.value = quiz.answer_mode || "Button Mode";
       form.elements.instructions.value = quiz.instructions || "";
-      form.elements.defaultPoints.value = quiz.default_points || 10;
-form.elements.defaultTimer.value = quiz.default_timer || 20;
+      form.elements.defaultPoints.value = quiz.default_points || 100;
+      form.elements.defaultTimer.value = quiz.default_timer || 20;
 
-document.getElementById("quizTitle").textContent = quiz.title;
+      document.getElementById("quizTitle").textContent = quiz.title;
 
-const questionForm = document.getElementById("questionForm");
-questionForm.elements.points.value = quiz.default_points || 10;
-questionForm.elements.timer.value = quiz.default_timer || 20;
+      const questionForm = document.getElementById("questionForm");
+      questionForm.elements.points.value = quiz.default_points || 100;
+      questionForm.elements.timer.value = quiz.default_timer || 20;
 
-const list = document.getElementById("questionList");
+      const list = document.getElementById("questionList");
 
-if (!data.questions.length) {
-  list.textContent = "No questions added yet.";
-  return;
-}
+      if (!data.questions.length) {
+        list.textContent = "No questions added yet.";
+        return;
+      }
 
-list.innerHTML = "";
+      list.innerHTML = "";
 
-data.questions.forEach(question => {
-  const item = document.createElement("div");
-  item.className = "card";
+      data.questions.forEach(question => {
+        const item = document.createElement("div");
+        item.className = "card";
 
-  const heading = document.createElement("strong");
-  heading.textContent = question.question;
+        const heading = document.createElement("strong");
+        heading.textContent = question.question;
 
-  const details = document.createElement("p");
-  details.className = "muted";
-  details.textContent =
-    "Question " + question.question_order +
-    " · " + question.points + " points · " +
-    question.timer + " seconds";
+        const details = document.createElement("p");
+        details.className = "muted";
+        details.textContent =
+          "Question " + question.question_order +
+          " · " + question.points + " points · " +
+          question.timer + " seconds";
 
-  const answer = document.createElement("p");
-  answer.textContent = "Correct answer: " + question.correct_answer;
+        const answer = document.createElement("p");
+        answer.textContent = "Correct answer: " + question.correct_answer;
 
-  item.append(heading, details, answer);
+        item.append(heading, details, answer);
 
-  if (question.media_url) {
-    const media = document.createElement("a");
-    media.href = question.media_url;
-    media.target = "_blank";
-    media.rel = "noopener noreferrer";
-    media.textContent = "Open media";
-    item.append(media);
-  }
+        if (question.media_url) {
+          const media = document.createElement("a");
+          media.href = question.media_url;
+          media.target = "_blank";
+          media.rel = "noopener noreferrer";
+          media.textContent = "Open media";
+          item.append(media);
+        }
 
-  const remove = document.createElement("button");
-  remove.className = "button secondary";
-  remove.type = "button";
-  remove.textContent = "Delete Question";
+        const remove = document.createElement("button");
+        remove.className = "button secondary";
+        remove.type = "button";
+        remove.textContent = "Delete Question";
 
-  remove.addEventListener("click", async () => {
-    if (!confirm("Delete this question?")) return;
+        remove.addEventListener("click", async () => {
+          if (!confirm("Delete this question?")) return;
 
-    try {
-      await api(
-        "/api/quizzes/" + quizId + "/questions/" + question.id,
-        { method: "DELETE" }
-      );
-      await loadQuiz();
-    } catch (error) {
-      alert(error.message);
+          try {
+            await api(
+              "/api/quizzes/" + quizId + "/questions/" + question.id,
+              { method: "DELETE" }
+            );
+            await loadQuiz();
+          } catch (error) {
+            alert(error.message);
+          }
+        });
+
+        item.append(remove);
+        list.append(item);
+      });
     }
-  });
 
-  item.append(remove);
-  list.append(item);
-});
-}
+    document.getElementById("quizForm").addEventListener("submit", async event => {
+      event.preventDefault();
 
-document.getElementById("quizForm").addEventListener("submit", async event => {
-  event.preventDefault();
+      const form = event.target;
+      const message = document.getElementById("saveMessage");
+      const data = Object.fromEntries(new FormData(form).entries());
 
-  const form = event.target;
-  const message = document.getElementById("saveMessage");
-  const data = Object.fromEntries(new FormData(form).entries());
+      data.defaultPoints = Number(data.defaultPoints);
+      data.defaultTimer = Number(data.defaultTimer);
 
-  data.defaultPoints = Number(data.defaultPoints);
-  data.defaultTimer = Number(data.defaultTimer);
+      try {
+        await api("/api/quizzes/" + quizId, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data)
+        });
 
-  try {
-    await api("/api/quizzes/" + quizId, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data)
+        message.textContent = "Changes saved!";
+        await loadQuiz();
+      } catch (error) {
+        message.textContent = error.message;
+      }
     });
 
-    message.textContent = "Changes saved!";
-    await loadQuiz();
-  } catch (error) {
-    message.textContent = error.message;
-  }
-});
+    document.getElementById("questionForm").addEventListener("submit", async event => {
+      event.preventDefault();
 
-document.getElementById("questionForm").addEventListener("submit", async event => {
-  event.preventDefault();
+      const form = event.target;
+      const message = document.getElementById("questionMessage");
+      const values = Object.fromEntries(new FormData(form).entries());
 
-  const form = event.target;
-  const message = document.getElementById("questionMessage");
-  const values = Object.fromEntries(new FormData(form).entries());
+      const options = [
+        values.option1,
+        values.option2,
+        values.option3,
+        values.option4
+      ].filter(value => value && value.trim());
 
-  const options = [
-    values.option1,
-    values.option2,
-    values.option3,
-    values.option4
-  ].filter(value => value && value.trim());
+      const data = {
+        question: values.question,
+        options,
+        correctAnswer: values.correctAnswer,
+        points: Number(values.points),
+        timer: Number(values.timer),
+        mediaUrl: values.mediaUrl
+      };
 
-  const data = {
-    question: values.question,
-    options,
-    correctAnswer: values.correctAnswer,
-    points: Number(values.points),
-    timer: Number(values.timer),
-    mediaUrl: values.mediaUrl
-  };
+      try {
+        await api("/api/quizzes/" + quizId + "/questions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data)
+        });
 
-  try {
-    await api("/api/quizzes/" + quizId + "/questions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data)
+        message.textContent = "Question added!";
+        form.reset();
+        await loadQuiz();
+      } catch (error) {
+        message.textContent = error.message;
+      }
     });
 
-    message.textContent = "Question added!";
-    form.reset();
-    await loadQuiz();
-  } catch (error) {
-    message.textContent = error.message;
-  }
-});
-
-loadQuiz().catch(error => {
-  document.getElementById("questionList").textContent = error.message;
-});
-</script>`;
+    loadQuiz().catch(error => {
+      document.getElementById("questionList").textContent = error.message;
+    });
+    </script>`;
 
     res.send(dashboardLayout(content, "Quiz Management", req.guild, script));
   } catch (error) {
