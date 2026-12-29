@@ -25,6 +25,9 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds]
 });
 
+// Connect the bot with the central dashboard.
+dashboard.setDiscordClient(client);
+
 const STAFF = PermissionFlagsBits.ManageGuild;
 
 const DASHBOARD_URL = (process.env.DASHBOARD_URL || "")
@@ -289,8 +292,7 @@ async function handleCommand(interaction) {
   // FIND QUIZ
   // ========================================
 
-  const code = interaction.options
-    .getString("code")
+  const code = interaction.options.getString("code")
     .trim()
     .toUpperCase();
 
@@ -382,8 +384,6 @@ async function handleCommand(interaction) {
       });
     }
 
-    // Reset previous scores and answers.
-
     await db.query(
       "DELETE FROM quiz_answers WHERE quiz_id = $1",
       [quiz.id]
@@ -471,6 +471,11 @@ async function handleCommand(interaction) {
     );
 
     clearTimeout(runtime.timeout);
+    clearTimeout(runtime.nextTimeout);
+
+    runtime.timeout = null;
+    runtime.nextTimeout = null;
+
     runtime.accepting = false;
     runtime.paused = true;
 
@@ -533,8 +538,6 @@ async function handleCommand(interaction) {
     return showFinalLeaderboard(runtime);
   }
 }
-
-
 // ==========================================
 // UNIQUE QUIZ CODE
 // ==========================================
