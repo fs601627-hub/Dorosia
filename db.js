@@ -1,4 +1,3 @@
-
 const { Pool } = require("pg");
 
 const db = new Pool({
@@ -13,13 +12,18 @@ db.on("error", (err) => {
 });
 
 async function initializeDatabase() {
+
   const queries = [
+
+    // SETTINGS
     `
     CREATE TABLE IF NOT EXISTS dorosia_settings (
       setting_key TEXT PRIMARY KEY,
       setting_value JSONB NOT NULL
     )
     `,
+
+    // QUIZZES
     `
     CREATE TABLE IF NOT EXISTS quizzes (
       id BIGSERIAL PRIMARY KEY,
@@ -29,7 +33,7 @@ async function initializeDatabase() {
       category TEXT DEFAULT 'Text Quiz',
       answer_mode TEXT DEFAULT 'Button Mode',
       instructions TEXT DEFAULT '',
-      default_points INTEGER DEFAULT 10,
+      default_points INTEGER DEFAULT 100,
       default_timer INTEGER DEFAULT 20,
       status TEXT DEFAULT 'draft',
       channel_id TEXT,
@@ -38,6 +42,8 @@ async function initializeDatabase() {
       ended_at TIMESTAMPTZ
     )
     `,
+
+    // QUESTIONS
     `
     CREATE TABLE IF NOT EXISTS quiz_questions (
       id BIGSERIAL PRIMARY KEY,
@@ -46,13 +52,15 @@ async function initializeDatabase() {
       question TEXT NOT NULL,
       options JSONB NOT NULL,
       correct_answer TEXT NOT NULL,
-      points INTEGER DEFAULT 10,
+      points INTEGER DEFAULT 100,
       timer INTEGER DEFAULT 20,
       media_url TEXT,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       UNIQUE(quiz_id, question_order)
     )
     `,
+
+    // SCORES
     `
     CREATE TABLE IF NOT EXISTS quiz_scores (
       id BIGSERIAL PRIMARY KEY,
@@ -63,6 +71,8 @@ async function initializeDatabase() {
       UNIQUE(quiz_id, user_id)
     )
     `,
+
+    // ANSWERS
     `
     CREATE TABLE IF NOT EXISTS quiz_answers (
       id BIGSERIAL PRIMARY KEY,
@@ -76,6 +86,8 @@ async function initializeDatabase() {
       UNIQUE(question_id, user_id)
     )
     `,
+
+    // EVENTS
     `
     CREATE TABLE IF NOT EXISTS dorosia_events (
       id BIGSERIAL PRIMARY KEY,
@@ -94,6 +106,8 @@ async function initializeDatabase() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     )
     `,
+
+    // EVENT APPLICATIONS
     `
     CREATE TABLE IF NOT EXISTS event_applications (
       id BIGSERIAL PRIMARY KEY,
@@ -105,7 +119,19 @@ async function initializeDatabase() {
       reviewed_at TIMESTAMPTZ,
       UNIQUE(event_id, user_id)
     )
+    `,
+
+    // UPDATE EXISTING DATABASE DEFAULTS
     `
+    ALTER TABLE quizzes
+    ALTER COLUMN default_points SET DEFAULT 100
+    `,
+
+    `
+    ALTER TABLE quiz_questions
+    ALTER COLUMN points SET DEFAULT 100
+    `
+
   ];
 
   for (const query of queries) {
